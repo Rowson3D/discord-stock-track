@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -104,10 +104,13 @@ class UnifiService:
         settings: MonitorSettings,
         dispatcher: Dispatcher,
         *,
+        regions: Collection[str] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._sessions = sessions
         self._store = store
+        # The stores being tracked; hot polls skip listings left over from other regions.
+        self._regions = list(regions) if regions is not None else None
         self._settings = settings
         self._dispatcher = dispatcher
         self._clock = clock
@@ -277,6 +280,7 @@ class UnifiService:
                     Listing.delisted_at.is_(None),
                     or_(Listing.last_checked_at.is_(None), Listing.last_checked_at < cutoff),
                     self._hot_condition(now),
+                    *([Listing.region.in_(self._regions)] if self._regions is not None else []),
                 )
                 .order_by(Listing.last_checked_at.asc().nulls_first(), Listing.id)
                 .limit(limit * 4)  # several variants share one product page

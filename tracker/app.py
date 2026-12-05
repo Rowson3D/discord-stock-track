@@ -277,7 +277,7 @@ async def _run_locked(
     try:
         async with HttpClient(settings.http) as http:
             store = UnifiStore(http, settings.unifi)
-            unifi = UnifiService(sessions, store, settings.monitor, dispatcher)
+            unifi = UnifiService(sessions, store, settings.monitor, dispatcher, regions=regions)
             retail_fetch, bestbuy_stock = build_retail_fetch(settings, http)
             retail = RetailService(sessions, retail_fetch, settings.retail, dispatcher)
             scheduler = build_scheduler(unifi, retail, dispatcher, settings, regions)

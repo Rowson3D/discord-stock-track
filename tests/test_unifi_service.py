@@ -226,3 +226,27 @@ async def test_mass_delisting_is_refused(service, store, clock, sessions):
     clock.advance(hours=2)
     stats = await service.crawl("us")
     assert stats.delisted == 0
+
+
+async def test_hot_polls_skip_regions_no_longer_tracked(sessions, store, clock):
+    """US only: leftover CA/UK/EU listings mustn't take the hot poll's few slots."""
+    settings = MonitorSettings(_env_file=None, hot_products_per_tick=10)  # type: ignore[call-arg]
+    service = UnifiService(sessions, store, settings, CountingDispatcher(), clock=clock)
+    store.catalog = [product("soon", status=StockStatus.COMING_SOON)]
+    await service.crawl("us")
+    store.catalog = [
+        product(
+            "soon",
+            status=StockStatus.COMING_SOON,
+            region="ca",
+            external_id="SOON-CA",
+            url="https://ca.store.ui.com/ca/en/products/soon",
+        )
+    ]
+    await service.crawl("ca")
+    clock.advance(minutes=3)
+    assert {region for region, _ in await service.due_hot_products(20)} == {"us", "ca"}
+    us_only = UnifiService(
+        sessions, store, settings, CountingDispatcher(), regions=["us"], clock=clock
+    )
+    assert {region for region, _ in await us_only.due_hot_products(20)} == {"us"}
