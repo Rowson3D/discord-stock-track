@@ -302,6 +302,9 @@ class RetailSettings(BaseSettings):
 
     model_config = _config("TRACKER_RETAIL_")
 
+    # Off: FlipScout focuses on the Ubiquiti store. On: pasted store links are tracked too.
+    enabled: bool = False
+
     amazon_interval_seconds: float = Field(default=300, ge=30)
     bestbuy_interval_seconds: float = Field(default=120, ge=30)
     bhphoto_interval_seconds: float = Field(default=60, ge=30)
@@ -382,7 +385,8 @@ class DiscoverySettings(BaseSettings):
 
     model_config = _config("DISCOVERY_")
 
-    enabled: bool = True
+    # Off by default: FlipScout focuses on the Ubiquiti store.
+    enabled: bool = False
     # Share of eBay's 5,000 daily Browse calls that discovery may spend.
     daily_ebay_calls: int = Field(default=400, ge=0, le=4000)
     check_interval_seconds: float = Field(default=600, ge=60)

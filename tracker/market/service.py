@@ -29,12 +29,14 @@ from tracker.db.models import (
     Listing,
     MarketComp,
     Product,
+    Sale,
     Valuation,
     Variant,
     Watch,
 )
 from tracker.domain import EventKind, Priority, SourceKey, StockStatus, format_cents
 from tracker.history import scarcity_stats, sold_out_market_holds, stock_history
+from tracker.ledger import estimate_cost, estimate_fees
 from tracker.market.ebay import EbayClient, EbayError, EbayItem
 from tracker.market.matching import MatchResult, VariantMatcher, base_sku
 from tracker.market.valuation import (
@@ -378,6 +380,72 @@ class MarketService:
                 )
             )
         return (await self.revalue([variant_id])).get(variant_id)
+
+    async def record_sale(
+        self,
+        variant_id: int,
+        sale_cents: int,
+        *,
+        units: int = 1,
+        fees_cents: int | None = None,
+        cost_cents: int | None = None,
+        label_cents: int = 0,
+        note: str | None = None,
+        created_by: str | None = None,
+    ) -> tuple[Sale, ValuationResult | None]:
+        """Add a sale to the ledger and its price as a manual comp, then revalue.
+
+        Blank fees and cost are estimated (see ``tracker.ledger``); the estimate of profit per
+        unit at this moment is kept, so the ledger can show how good the estimates are.
+        """
+        now = self._clock()
+        units = max(1, units)
+        async with self._sessions() as session, session.begin():
+            valuation = await session.get(Valuation, variant_id)
+            if cost_cents is None:
+                listing = await retail_listing(session, variant_id)
+                if listing is None or listing.price_cents is None:
+                    raise ValueError("no store price to estimate the cost from; enter it")
+                cost_cents = estimate_cost(listing.price_cents, units, self._settings)
+            comp = MarketComp(
+                variant_id=variant_id,
+                source=SOURCE_MANUAL,
+                external_id=uuid.uuid4().hex,
+                title=note or "your sale",
+                price_cents=sale_cents,
+                shipping_cents=None,
+                currency="USD",
+                condition="new",
+                quantity=units,
+                sold=True,
+                sold_at=now,
+                observed_at=now,
+                match_score=1.0,
+                note=note,
+                created_by=created_by,
+            )
+            session.add(comp)
+            await session.flush()
+            sale = Sale(
+                variant_id=variant_id,
+                comp_id=comp.id,
+                sold_at=now,
+                units=units,
+                sale_cents=sale_cents,
+                fees_cents=(
+                    fees_cents
+                    if fees_cents is not None
+                    else estimate_fees(sale_cents, self._settings)
+                ),
+                cost_cents=cost_cents,
+                label_cents=label_cents,
+                estimate_net_cents=valuation.flip_net_cents if valuation else None,
+                note=note,
+                created_by=created_by,
+            )
+            session.add(sale)
+        result = (await self.revalue([variant_id])).get(variant_id)
+        return sale, result
 
     # ── on-demand scan ────────────────────────────────────────────────────
 

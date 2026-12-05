@@ -180,6 +180,37 @@ class EventDelivery(Base):
     delivered_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class Sale(Base):
+    """One of your sales: what it brought in, what it cost, and what you actually made.
+
+    The sale also becomes a manual comp (``comp_id``), so your real prices drive valuations.
+    """
+
+    __tablename__ = "sales"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("variants.id", ondelete="SET NULL"), index=True
+    )
+    comp_id: Mapped[int | None] = mapped_column(ForeignKey("market_comps.id", ondelete="SET NULL"))
+    sold_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    units: Mapped[int] = mapped_column(Integer, default=1)
+    # All in cents, for the whole sale (all units).
+    sale_cents: Mapped[int] = mapped_column(Integer)  # what the buyer paid, before their tax
+    fees_cents: Mapped[int] = mapped_column(Integer)  # what eBay took
+    cost_cents: Mapped[int] = mapped_column(Integer)  # what you paid, with tax and shipping
+    label_cents: Mapped[int] = mapped_column(Integer, default=0)  # your shipping label
+    # FlipScout's estimated profit per unit when the sale was recorded, to check it against.
+    estimate_net_cents: Mapped[int | None] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    @property
+    def profit_cents(self) -> int:
+        return self.sale_cents - self.fees_cents - self.cost_cents - self.label_cents
+
+
 class MarketComp(Base):
     """A manual resale data point (e.g. your own sale) for a variant.
 

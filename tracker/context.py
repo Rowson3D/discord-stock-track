@@ -21,7 +21,7 @@ class TrackerContext:
     settings: Settings
     sessions: async_sessionmaker[AsyncSession]
     unifi: UnifiService
-    retail: RetailService
+    retail: RetailService | None  # None: Ubiquiti store only (TRACKER_RETAIL_ENABLED)
     market: MarketService
     dispatcher: EventDispatcher
     scheduler: Scheduler

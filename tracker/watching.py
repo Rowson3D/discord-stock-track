@@ -203,7 +203,9 @@ async def resolve_listings(
                     rows = await unifi_listings_for_slug(session, url_region, slug)
             return Resolved(rows, None if rows else "Couldn't load that product page.")
         if add_retail_url is None:
-            return Resolved([], "Adding new store links isn't available here.")
+            return Resolved(
+                [], "FlipScout tracks the Ubiquiti store only. Paste a store.ui.com link."
+            )
         await add_retail_url(text, source)
         async with sessions() as session:
             rows = await listings_for_url(session, text)

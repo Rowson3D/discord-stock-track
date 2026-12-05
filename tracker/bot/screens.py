@@ -52,6 +52,8 @@ from tracker.domain import EventKind, SourceKey, StockStatus, format_cents, regi
 from tracker.guilds import ADMIN_FIELDS, GuildConfig, GuildStatus, config_for, list_guilds
 from tracker.guilds import update_config as save_config
 from tracker.history import ebay_trend, stock_history
+from tracker.ledger import Totals, estimate_cost, recent_sales, remove_sale, sales_since, totals
+from tracker.market.service import retail_listing
 from tracker.outbox import RadarEvent, load_events
 from tracker.permissions import Role, resolve_role
 from tracker.queries import (
@@ -839,7 +841,90 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
                 row=2,
             )
         )
+    if v.owner:
+        items.append(button("Your sales and profit", "go", SALES, row=3))
     return Screen(embed, items + nav_row(v, "flips", current=state))
+
+
+# ── sales ledger (owner) ───────────────────────────────────────────────────
+
+SALES = "sales"
+
+
+def _money_lines(t: Totals) -> str:
+    if not t.sales:
+        return "No sales."
+    roi = f" ({t.roi:.0%})" if t.roi is not None else ""
+    label = f" · labels {format_cents(t.label_cents)}" if t.label_cents else ""
+    return (
+        f"Profit **{format_cents(t.profit_cents)}**{roi}\n"
+        f"{t.sales} sale{'s' if t.sales != 1 else ''} · {t.units} unit{'s' if t.units != 1 else ''}"
+        f"\nSold {format_cents(t.revenue_cents)} · fees {format_cents(t.fees_cents)} · "
+        f"cost {format_cents(t.cost_cents)}{label}"
+    )
+
+
+async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
+    v.need(Role.OWNER)
+    now = datetime.now(UTC)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    async with v.ctx.sessions() as session:
+        everything = await sales_since(session)
+        rows = await recent_sales(session, limit=10)
+    embed = discord.Embed(title="Your sales", color=BLUE)
+    if not everything:
+        embed.description = (
+            "No sales yet. Open a product you sold and use **Record a sale…**: what it sold "
+            "for, what eBay took and what you paid. FlipScout works out the profit."
+        )
+    else:
+        month = totals([s for s in everything if _aware(s.sold_at) >= month_start])
+        total = totals(everything)
+        embed.add_field(name=f"{now:%B}", value=_money_lines(month))
+        embed.add_field(name="All time", value=_money_lines(total))
+        if (bias := total.estimate_bias) is not None:
+            word = "high" if bias > 0 else "low"
+            embed.add_field(
+                name="FlipScout's estimates",
+                value=(
+                    f"Expected {format_cents(total.estimated_cents)}, you made "
+                    f"{format_cents(total.actual_cents)}: {abs(bias):.0%} too {word} "
+                    f"({total.compared} sale{'s' if total.compared != 1 else ''})"
+                ),
+                inline=False,
+            )
+        lines = []
+        for row in rows:
+            s = row.sale
+            label = f" · label {format_cents(s.label_cents)}" if s.label_cents else ""
+            lines.append(
+                f"`{_aware(s.sold_at):%b %d}` **{item_name(row.sku, row.name)}** ×{s.units} · "
+                f"sold {format_cents(s.sale_cents)} · fees {format_cents(s.fees_cents)} · "
+                f"cost {format_cents(s.cost_cents)}{label} → **{format_cents(s.profit_cents)}**"
+            )
+        embed.add_field(name="Recent", value="\n".join(lines)[:1024], inline=False)
+        embed.set_footer(text="Profit = sold − eBay fees − what you paid − shipping label")
+    items: list[discord.ui.Item[Any]] = []
+    if rows:
+        items.append(
+            menu(
+                "Remove a sale recorded by mistake…",
+                "sdel",
+                state,
+                [
+                    option(
+                        f"{_aware(r.sale.sold_at):%b %d} {item_name(r.sku, r.name)} "
+                        f"×{r.sale.units}",
+                        str(r.sale.id),
+                        f"Sold {format_cents(r.sale.sale_cents)} · profit "
+                        f"{format_cents(r.sale.profit_cents)}",
+                    )
+                    for r in rows
+                ],
+                row=0,
+            )
+        )
+    return Screen(embed, items + nav_row(v, "flips", FLIPS))
 
 
 def split_radar(state: str) -> tuple[str, str]:
@@ -1370,6 +1455,7 @@ SCREENS: dict[str, Callable[[Viewer, str], Awaitable[Screen]]] = {
     "server": server_screen,
     "tools": tools_screen,
     "health": health_screen,
+    "sales": sales_screen,
     "audit": audit_screen,
     "access": access_screen,
 }
@@ -1667,40 +1753,47 @@ async def record_sale(v: Viewer, state: str, values: list[Any]) -> None:
     v.need(Role.OWNER)
     variant_id, _ = split_product(state)
 
+    async with v.ctx.sessions() as session:
+        listing = await retail_listing(session, variant_id)
+    each = (
+        estimate_cost(listing.price_cents, 1, v.ctx.settings.market)
+        if listing is not None and listing.price_cents
+        else None
+    )
+
     async def submit(viewer: Viewer, answers: list[str]) -> None:
-        price_text, shipping_text, quantity_text, condition_text, extra = answers
+        price_text, units_text, fees_text, cost_text, label_text = answers
         price = parse_money(price_text)
-        if price is None:
-            raise Denied("Enter the sale price, like 249.99.")
-        shipping = parse_money(shipping_text) if shipping_text else None
-        quantity = int(_number(quantity_text or "1", 1, 50, "Quantity"))
-        condition = CONDITIONS.get((condition_text or "new").lower())
-        if condition is None:
-            raise Denied("Condition is new, open box, or used.")
-        url = extra if extra.startswith(("http://", "https://")) else None
-        note = None if url else (extra or None)
+        if price is None or price <= 0:
+            raise Denied("Enter what the buyer paid for all units, like 1125.00.")
+        units = int(_number(units_text or "1", 1, 50, "Units"))
+        fees = _optional_money(fees_text, "eBay fees")
+        cost = _optional_money(cost_text, "What you paid")
+        label = _optional_money(label_text, "Shipping label") or 0
         async with viewer.ctx.sessions() as session:
             variant = await session.get(Variant, variant_id)
         if variant is None:
             raise Denied("That product is gone.")
-        await viewer.audit("market.comp", variant.sku, price=price / 100, quantity=quantity)
-        result = await viewer.ctx.market.add_manual_comp(
-            variant_id,
-            price,
-            shipping_cents=shipping,
-            condition=condition,
-            quantity=quantity,
-            url=url,
-            note=note,
-            created_by=viewer.user_id,
-        )
-        summary = (
-            f"net {format_cents(result.net_cents)} ({result.roi:.0%} ROI)"
-            if result and result.net_cents is not None and result.roi is not None
-            else f"needs {viewer.ctx.settings.market.min_comps} sales for a valuation"
-        )
+        try:
+            sale, _ = await viewer.ctx.market.record_sale(
+                variant_id,
+                price,
+                units=units,
+                fees_cents=fees,
+                cost_cents=cost,
+                label_cents=label,
+                created_by=viewer.user_id,
+            )
+        except ValueError as exc:
+            raise Denied("Enter what you paid: there's no store price to estimate it.") from exc
+        await viewer.audit("sale.add", variant.sku, sold=price / 100, units=units)
+        each_profit = format_cents(sale.profit_cents // units)
         await viewer.show(
-            await render(viewer, state), content=f"✅ Recorded {format_cents(price)}: {summary}."
+            await sales_screen(viewer),
+            content=(
+                f"✅ Recorded {variant.sku} ×{units}: profit "
+                f"**{format_cents(sale.profit_cents)}** ({each_profit} each)."
+            ),
         )
 
     await v.interaction.response.send_modal(
@@ -1708,15 +1801,44 @@ async def record_sale(v: Viewer, state: str, values: list[Any]) -> None:
             "Record a sale",
             v,
             [
-                field("Sale price", placeholder="249.99", required=True),
-                field("Shipping the buyer paid", placeholder="0"),
+                field(
+                    "Sold for, all units (before buyer's tax)", placeholder="1125.00", required=True
+                ),
                 field("Units in the sale", default="1"),
-                field("Condition (new, open box, used)", default="new"),
-                field("Link or note", max_length=300),
+                field("eBay fees (blank: estimated)", placeholder="166.79"),
+                field(
+                    "What you paid, all units (blank: estimated)",
+                    placeholder=(
+                        f"About {format_cents(each)} each with tax and shipping"
+                        if each
+                        else "Store price + tax + shipping"
+                    ),
+                ),
+                field("Your shipping label", placeholder="0"),
             ],
             submit,
         )
     )
+
+
+def _optional_money(text: str, what: str) -> int | None:
+    if not text.strip():
+        return None
+    value = parse_money(text)
+    if value is None or value < 0:
+        raise Denied(f"{what}: enter an amount like 12.50, or leave it blank.")
+    return value
+
+
+@handles("sdel")
+async def delete_sale(v: Viewer, state: str, values: list[Any]) -> None:
+    v.need(Role.OWNER)
+    async with v.ctx.sessions() as session, session.begin():
+        variant_id = await remove_sale(session, int(values[0]))
+    if variant_id is not None:
+        await v.ctx.market.revalue([variant_id])
+    await v.audit("sale.remove", str(values[0]))
+    await v.show(await sales_screen(v), content="Removed that sale.")
 
 
 @handles("ebay")

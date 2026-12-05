@@ -93,14 +93,15 @@ def build_scheduler(
         max_backoff=60.0,
         timeout=300.0,
     )
-    scheduler.add(
-        "retail:poll",
-        settings.retail.tick_seconds,
-        retail.poll_due,
-        initial_delay=10.0,
-        max_backoff=60.0,
-        timeout=300.0,
-    )
+    if settings.retail.enabled:
+        scheduler.add(
+            "retail:poll",
+            settings.retail.tick_seconds,
+            retail.poll_due,
+            initial_delay=10.0,
+            max_backoff=60.0,
+            timeout=300.0,
+        )
     # Safety net: retries events a failed sink left pending.
     scheduler.add(
         "outbox:dispatch",
@@ -317,7 +318,7 @@ async def _run_locked(
                     settings,
                     sessions,
                     unifi,
-                    retail,
+                    retail if settings.retail.enabled else None,
                     market,
                     dispatcher,
                     scheduler,
@@ -327,7 +328,15 @@ async def _run_locked(
                 logger.warning("DISCORD_BOT_TOKEN not set: running headless (events go to the log)")
             register_alert_sinks(settings, sessions, dispatcher, router, bot)
 
-            panel = _build_panel(settings, sessions, scheduler, bot, unifi, retail, discovery)
+            panel = _build_panel(
+                settings,
+                sessions,
+                scheduler,
+                bot,
+                unifi,
+                retail if settings.retail.enabled else None,
+                discovery,
+            )
             watchdog = Watchdog(
                 sessions,
                 scheduler,
@@ -432,7 +441,7 @@ def _build_bot(
     settings: Settings,
     sessions: async_sessionmaker[AsyncSession],
     unifi: UnifiService,
-    retail: RetailService,
+    retail: RetailService | None,
     market: MarketService,
     dispatcher: EventDispatcher,
     scheduler: Scheduler,

@@ -115,3 +115,27 @@ async def test_snatch_watches_the_us_store_and_has_a_limit(bot) -> None:  # noqa
         assert "Take one off first" in full.response.sent[0]["content"]
     finally:
         screens_module.SNATCH_LIMIT = original
+
+
+async def test_the_sales_screen_shows_profit(bot) -> None:  # noqa: F811
+    from tracker.db.models import Sale
+
+    v = await viewer(bot, OWNER, Role.OWNER)
+    empty = await screens.sales_screen(v)
+    assert "No sales yet" in (empty.embed.description or "")
+    async with bot.ctx.sessions() as session, session.begin():
+        session.add(
+            Sale(
+                variant_id=await variant_id(bot),
+                sold_at=screens.datetime.now(screens.UTC),
+                units=3,
+                sale_cents=112500,
+                fees_cents=16679,
+                cost_cents=64672,
+                label_cents=0,
+            )
+        )
+    shown = await screens.sales_screen(v)
+    text = " ".join(str(f.value) for f in shown.embed.fields)
+    assert "$311.49" in text  # 1125.00 - 166.79 - 646.72
+    assert "Remove a sale recorded by mistake…" in shown.labels()
