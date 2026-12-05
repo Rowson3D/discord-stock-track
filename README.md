@@ -18,7 +18,7 @@ something worth buying appears.
   minute and trigger immediate product checks. "Hot" listings are re-checked about every minute:
   watched, high priority, Early Access, coming soon, restock due within 3 days, or recently sold
   out.
-- **Drop detector.** Put up to 5 products on the **snatch list** (**⚡ Snatch** on a product,
+- **Drop detector.** Put up to 6 products on the **snatch list** (**⚡ Snatch** on a product,
   owner only) and they're checked every 5 seconds on weekdays 6am–6pm Pacific (when most US
   restocks land), within a day of the store's restock date, and for 10 minutes after any US
   restock; every 20 seconds otherwise. Each check asks the store "has this changed?", which costs

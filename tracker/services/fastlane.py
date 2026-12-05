@@ -8,7 +8,7 @@ The normal hot poll gets to a watched product every few minutes. Products on the
   ``304 Not Modified`` with no body, so a check costs it next to nothing.
 - Every 5 seconds when restocks are likely (weekdays 6am–6pm Pacific, within a day of the store's
   restock date, or for 10 minutes after any US restock, since they come in waves), every 20
-  seconds otherwise. At most ``SNATCH_LIMIT`` products, so it stays under one request a second.
+  seconds otherwise. At most ``SNATCH_LIMIT`` products: about one request a second at most.
 - A changed answer goes through the same parser, ingest and alerts as every other check.
 
 One plain client with an honest user agent, no retries in a loop, no evasion: when the store
@@ -41,7 +41,7 @@ from tracker.sources.unifi.parser import UnifiParseError, parse_product_page
 
 logger = logging.getLogger(__name__)
 
-SNATCH_LIMIT = 5
+SNATCH_LIMIT = 6
 FAST_SECONDS = 5.0
 SLOW_SECONDS = 20.0
 WAVE = timedelta(minutes=10)
