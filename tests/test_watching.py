@@ -190,5 +190,5 @@ async def test_watch_lines_say_target_types_and_count(sessions):
     now = datetime.now(UTC)
     assert "ping ≤ $150.00" in watch_line(rows[0], now)
     assert "alerts: Deal" in watch_line(rows[0], now)
-    assert watches_embed(rows, now).title == "Your watches (1)"
+    assert watches_embed(rows, now).title == "Watching (1)"
     assert "Nothing yet" in watches_embed([], now).description

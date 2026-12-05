@@ -38,11 +38,11 @@ async def test_us_only_hides_other_stores(bot) -> None:  # noqa: F811
     assert radar.embed.title == "Radar · Important changes"
 
     watches = await screens.watches_screen(v)
-    every = controls(watches.view())[0]
-    assert [o.label for o in every.options] == [
-        "Every important alert: Off",
-        "Every important alert: On",
-    ]
+    # One region: "ping me for everything" is a single on/off button, not a menu.
+    assert any(label.startswith("🔕 Ping me for everything") for label in watches.labels())
+    assert not any(
+        getattr(c, "placeholder", "").startswith("Ping me") for c in controls(watches.view())
+    )
 
     health = await screens.health_screen(v)
     assert not any(f.name.startswith("CA") for f in health.embed.fields)
@@ -83,7 +83,8 @@ async def test_snatch_watches_the_us_store_and_has_a_limit(bot) -> None:  # noqa
     state = f"p|{vid}|home"
     pressed = await press(bot, "snatch", state, user_id=OWNER)
     assert "snatch list" in pressed.shown["content"]
-    assert "⚡ Snatch: on" in [getattr(c, "label", None) for c in controls(pressed.shown["view"])]
+    labels = [getattr(c, "label", None) for c in controls(pressed.shown["view"])]
+    assert "⚡ Stop snatching" in labels  # says what pressing it does
     async with bot.ctx.sessions() as session:
         listings = list(await session.scalars(select(Listing).where(Listing.variant_id == vid)))
         watched = set(await session.scalars(select(Watch.listing_id)))

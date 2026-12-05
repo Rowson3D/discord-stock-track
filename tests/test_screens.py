@@ -183,7 +183,7 @@ async def test_every_screen_renders_within_discord_limits(bot):
         HOME, WATCHES, FLIPS, "flips|1|25|wifi", RADAR, "radar|back_in_stock|us",
         "radar|upcoming|", f"p|{vid}|{HOME}", f"p|{vid}|flips|1|25|", f"pp|{vid}|{HOME}",
         "about", "forget", "server", "tools", "health", "audit", "access", f"access|{GUILD}",
-        f"access|{GUILD}|block",
+        f"access|{GUILD}|block", "settings", "sales",
     ]  # fmt: skip
     for role in (Role.MEMBER, Role.SERVER_ADMIN, Role.OWNER):
         v = await viewer(bot, OWNER if role is Role.OWNER else MEMBER, role)
@@ -219,15 +219,24 @@ async def test_screens_check_roles(bot, state: str, role: Role, allowed: bool):
 
 async def test_home_shows_what_matters_and_the_way_around(bot):
     member = await screens.home_screen(await viewer(bot))
-    assert member.labels()[:2] == ["Find a product", "About and privacy"]
-    assert "Server settings" not in member.labels()
-    assert "Flips" not in member.labels()  # valuations are off here
-    assert "**Your watches:** none yet" in member.embed.description
-    home = next(i for i in controls(member.view()) if getattr(i, "label", None) == "Home")
-    assert home.disabled  # you're on it
+    assert member.labels()[0] == "🔍 Find a product"
+    assert [
+        lbl for lbl in member.labels() if lbl in ("Today", "Watching", "Money", "Radar", "⚙")
+    ] == [
+        "Today",
+        "Watching",
+        "Radar",
+        "⚙",
+    ]  # Money only where valuations are shown
+    assert "You're not watching anything yet" in member.embed.description
+    today = next(i for i in controls(member.view()) if getattr(i, "label", None) == "Today")
+    assert today.disabled  # you're on it
 
-    admin = await screens.home_screen(await viewer(bot, role=Role.SERVER_ADMIN))
-    assert "Server settings" in admin.labels()
+    settings = await screens.settings_screen(await viewer(bot))
+    assert "About and privacy" in settings.labels()
+    assert "Alerts and channels" not in settings.labels()  # members don't manage the server
+    admin = await screens.settings_screen(await viewer(bot, role=Role.SERVER_ADMIN))
+    assert {"Alerts and channels", "Tools", "Health", "Audit log"} <= set(admin.labels())
 
 
 # ── finding and watching a product ─────────────────────────────────────────
@@ -237,11 +246,11 @@ async def test_product_from_a_list_goes_back_to_that_list(bot):
     vid = await variant_id(bot)
     pressed = await press(bot, "open", "radar|back_in_stock|us", [str(vid)])
     view = pressed.shown["view"]
-    back = next(i for i in controls(view) if getattr(i, "label", None) == "◀ Back")
+    # The section you came from is the way back, with its filters.
+    back = next(i for i in controls(view) if getattr(i, "label", None) == "◀ Radar")
     assert back.custom_id == "fs:back:radar|back_in_stock|us"
-    radar = next(i for i in controls(view) if getattr(i, "label", None) == "Radar")
-    assert radar.style is discord.ButtonStyle.primary  # the section you came from
-    assert not radar.disabled
+    assert back.style is discord.ButtonStyle.primary
+    assert "Radar" not in [getattr(i, "label", None) for i in controls(view)]
     assert "Not watching" in pressed.shown["embed"].description
 
 
@@ -257,8 +266,10 @@ async def test_picking_stores_watches_and_unwatches(bot):
     pressed = await press(bot, "wsel", state, [str(listings["us"])])
     assert pressed.shown["content"] == "🔔 Watching 1 store(s)."
     assert "**Watching** Ubiquiti Store" in pressed.shown["embed"].description
-    labels = [getattr(i, "label", None) for i in controls(pressed.shown["view"])]
-    assert {"Target price…", "Mute 24h", "Send a test alert"} <= set(labels)
+    more = next(
+        i for i in controls(pressed.shown["view"]) if getattr(i, "placeholder", None) == "More…"
+    )
+    assert {"Target price…", "Mute 24h", "Send a test alert"} <= {o.label for o in more.options}
 
     async with bot.ctx.sessions() as session, session.begin():
         watch = await session.scalar(select(Watch))
@@ -306,7 +317,9 @@ async def test_test_alert_from_a_product(bot):
     pressed = await press(bot, "test", state)
     assert len(bot.posted) == 1
     assert "Sent a sample" in pressed.shown["embed"].description
-    back = next(i for i in controls(pressed.shown["view"]) if getattr(i, "label", None) == "◀ Back")
+    back = next(
+        i for i in controls(pressed.shown["view"]) if getattr(i, "label", None) == "◀ Watching"
+    )
     assert back.custom_id == f"fs:back:{state}"
 
 
@@ -355,8 +368,8 @@ async def test_flips_filters_and_open(bot):
         (await session.get(Guild, GUILD)).show_valuations = True
     pressed = await press(bot, "ff", FLIPS, ["1|25"])
     assert "U7-Pro" in pressed.shown["embed"].description
-    flips = next(i for i in controls(pressed.shown["view"]) if getattr(i, "label", None) == "Flips")
-    assert not flips.disabled  # filtered: Flips resets the filters
+    money = next(i for i in controls(pressed.shown["view"]) if getattr(i, "label", None) == "Money")
+    assert not money.disabled  # filtered: Money resets the filters
     pressed = await press(bot, "ff", FLIPS, ["0|100"])
     assert pressed.shown["embed"].description == "No flips match these filters."
 
@@ -469,3 +482,16 @@ async def test_health_offers_a_waiting_update_to_the_owner(bot, tmp_path):
 
     member = await press(bot, "upd", "health")
     assert "Only the bot owner" in member.response.sent[0]["content"]
+
+
+async def test_the_more_menu_runs_product_actions(bot):
+    vid = await variant_id(bot)
+    state = f"p|{vid}|{WATCHES}"
+    async with bot.ctx.sessions() as session:
+        listing_id = await session.scalar(select(Listing.id).where(Listing.region == "us"))
+    await press(bot, "wsel", state, [str(listing_id)])
+    pressed = await press(bot, "pmore", state, ["test"])
+    assert len(bot.posted) == 1  # same as the old "Send a test alert" button
+    assert "Sent a sample" in pressed.shown["embed"].description
+    old = await press(bot, "pmore", state, ["nonsense"])
+    assert "older version" in old.response.sent[0]["content"]

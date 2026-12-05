@@ -92,6 +92,7 @@ HOME = "home"
 WATCHES = "watches"
 FLIPS = "flips|0|0|"
 RADAR = "radar||"
+SETTINGS = "settings"
 BLUE = 0x5865F2
 GOLD = 0xF1C40F
 GREY = 0x99AAB5
@@ -341,7 +342,13 @@ class Screen:
         return found
 
 
-TABS = (("Home", HOME), ("Watches", WATCHES), ("Flips", FLIPS), ("Radar", RADAR))
+TABS = (
+    ("Today", HOME),
+    ("Watching", WATCHES),
+    ("Money", FLIPS),
+    ("Radar", RADAR),
+    ("⚙", SETTINGS),
+)
 
 
 def parts(state: str, count: int, maxsplit: int = -1) -> list[str]:
@@ -357,22 +364,27 @@ def tab_of(state: str) -> str:
 def nav_row(
     v: Viewer, section: str | None, back: str | None = None, *, current: str | None = None
 ) -> list[discord.ui.Item[Any]]:
-    """The bottom row: Back (when there is somewhere to go back to) and the four sections.
-    The section you're in is highlighted; it's disabled when you're on exactly its screen."""
+    """The bottom row: the five sections, the one you're in highlighted.
+
+    Inside a section (a product opened from Watching, Health under ⚙), that section's button is
+    the way back and says so: "◀ Watching". On a section's own screen it's disabled.
+    """
     items: list[discord.ui.Item[Any]] = []
-    if back:
-        items.append(button("◀ Back", "back", back, row=4))
     for label, state in TABS:
         if state == FLIPS and not v.valuations:
             continue
         inside = section is not None and tab_of(state) == section
+        primary = discord.ButtonStyle.primary
+        if inside and back and back != current:
+            items.append(button(f"◀ {label}", "back", back, row=4, style=primary))
+            continue
         items.append(
             button(
                 label,
                 "go",
                 state,
                 row=4,
-                style=discord.ButtonStyle.primary if inside else discord.ButtonStyle.secondary,
+                style=primary if inside else discord.ButtonStyle.secondary,
                 disabled=state == current,
             )
         )
@@ -654,7 +666,6 @@ async def home_screen(v: Viewer, state: str = HOME) -> Screen:
     now = datetime.now(UTC)
     async with v.ctx.sessions() as session:
         rows = await watch_rows(session, v.user_id, regions=shown_regions(v))
-        subscription = await subscription_for(session, v.user_id, v.guild_id)
         loaded = await load_events(
             session,
             pending_only=False,
@@ -670,37 +681,52 @@ async def home_screen(v: Viewer, state: str = HOME) -> Screen:
             regions=shown_regions(v),
             variant_ids={r.variant.id for r in rows},
         )
+        month = (
+            totals(await sales_since(session, now.replace(day=1, hour=0, minute=0, second=0)))
+            if v.owner
+            else None
+        )
     blind = [r for r in rows if unreadable(r.listing)]
     buyable = [r for r in rows if StockStatus(r.listing.status).is_available and r not in blind]
-    if rows:
-        lines = [f"**Your watches:** {len(rows)} · {len(buyable)} in stock now"]
-        if blind:
-            lines[0] += f" · ⚠️ {len(blind)} can't be read (see Watches)"
+    lines = ["**In stock now**"]
+    if buyable:
         lines += [
-            f"{_status_emoji(r.listing.status)} **{_name(r)}** {_place(r.listing)} · "
+            f"{_status_emoji(r.listing.status)} **{_name(r)}** · "
             f"{format_cents(r.listing.price_cents, r.listing.currency)}"
             for r in buyable[:5]
         ]
+    elif rows:
+        lines.append(f"Nothing you watch is in stock ({len(rows)} watched).")
     else:
-        lines = ["**Your watches:** none yet. Find a product, then pick the stores to watch."]
+        lines.append("You're not watching anything yet. **Find a product** to start.")
+    if blind:
+        lines.append(f"⚠️ {len(blind)} store page(s) can't be read (see Watching)")
+    if v.owner:
+        snatched = list(dict.fromkeys(_name(r) for r in rows if r.listing.snatch))
+        lines += ["", f"**⚡ Snatch list** ({len(snatched)}/{SNATCH_LIMIT})"]
+        if snatched:
+            note = await snatch_note(v)
+            lines.append(", ".join(snatched) + (f"\n{note.split(':** ', 1)[-1]}" if note else ""))
+        else:
+            lines.append("Empty. Press **⚡ Snatch** on a product to check it every few seconds.")
     if upcoming:
-        lines += ["", "**Restocks the store announced**"]
-        lines += [
-            f"`{r.listing.restock_eta:%b %d}` **{_name(r)}** {_place(r.listing)}"
-            for r in upcoming[:5]
-        ]
-    everything = everything_text(subscription, shown_regions(v))
-    lines += ["", f"**Ping me for every important alert:** {everything}"]
+        lines += ["", "**Next restocks** (announced by the store)"]
+        lines += [f"`{r.listing.restock_eta:%b %d}` **{_name(r)}**" for r in upcoming[:5]]
+    if month is not None:
+        lines += ["", f"**{now:%B}**"]
+        lines.append(
+            f"{format_cents(month.profit_cents)} profit from {month.sales} sale"
+            f"{'s' if month.sales != 1 else ''}"
+            if month.sales
+            else "No sales recorded yet (Money → Sales and profit)."
+        )
     if events:
-        lines += ["", "**Latest**", *(event_line(e, n) for e, n in events)]
-    embed = discord.Embed(title="FlipScout", description="\n".join(lines)[:4000], color=BLUE)
+        lines += ["", "**Latest**", *(event_line(e, n) for e, n in events[:3])]
+    embed = discord.Embed(title="Today", description="\n".join(lines)[:4000], color=BLUE)
     embed.set_footer(text=f"Only you can see this · {now:%H:%M} UTC")
     items: list[discord.ui.Item[Any]] = [
-        button("Find a product", "find", HOME, row=0, style=discord.ButtonStyle.primary),
-        button("About and privacy", "go", "about", row=0),
+        button("🔍 Find a product", "find", HOME, row=0, style=discord.ButtonStyle.primary),
     ]
-    if v.admin:
-        items.append(button("Server settings", "go", "server", row=0))
     items += open_menu(
         "Open a watch that's in stock…",
         HOME,
@@ -739,7 +765,10 @@ async def watches_screen(v: Viewer, state: str = WATCHES) -> Screen:
         rows = by_status(await watch_rows(session, v.user_id, regions=shown_regions(v)))
         subscription = await subscription_for(session, v.user_id, v.guild_id)
     embed = watches_embed(rows, now, subscription, shown_regions(v))
-    items: list[discord.ui.Item[Any]] = [everything_menu(subscription, shown_regions(v))]
+    regions = shown_regions(v)
+    items: list[discord.ui.Item[Any]] = (
+        [everything_menu(subscription, regions)] if len(regions) > 1 else []
+    )
     items += open_menu(
         "Open a watch to change it…",
         WATCHES,
@@ -753,6 +782,17 @@ async def watches_screen(v: Viewer, state: str = WATCHES) -> Screen:
         ],
         row=1,
     )
+    if len(regions) == 1:
+        on = subscription is not None
+        items.append(
+            button(
+                "🔔 Ping me for everything: on" if on else "🔕 Ping me for everything: off",
+                "evtog",
+                WATCHES,
+                row=2,
+                style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
+        )
     if any(not _muted(r.watch, now) for r in rows):
         items.append(button(f"Mute all {MUTE_HOURS}h", "muteall", WATCHES, row=2))
     if any(_muted(r.watch, now) for r in rows):
@@ -792,6 +832,12 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
             )
             if c
         ]
+        now = datetime.now(UTC)
+        month = (
+            totals(await sales_since(session, now.replace(day=1, hour=0, minute=0, second=0)))
+            if v.owner
+            else None
+        )
     settings = v.ctx.settings.market
     if rows:
         description = paginate([opportunity_line(i, r) for i, r in enumerate(rows, start=1)])
@@ -801,7 +847,15 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
         description = "No flips yet. Prices are still being collected from eBay."
     else:
         description = "No flips yet. eBay isn't set up (EBAY_CLIENT_ID / EBAY_CLIENT_SECRET)."
-    embed = discord.Embed(title="Flips", description=description, color=GOLD)
+    if month is not None:
+        made = (
+            f"{format_cents(month.profit_cents)} profit from {month.sales} sale"
+            f"{'s' if month.sales != 1 else ''}"
+            if month.sales
+            else "no sales recorded yet"
+        )
+        description = f"**{now:%B}:** {made}\n\n**Best flips**\n{description}"
+    embed = discord.Embed(title="Money", description=description[:4000], color=GOLD)
     costs = [
         f"{settings.fee_rate:.1%} + {format_cents(settings.fixed_fee_cents)} fees",
         f"{format_cents(settings.outbound_shipping_cents)} shipping",
@@ -842,7 +896,9 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
             )
         )
     if v.owner:
-        items.append(button("Your sales and profit", "go", SALES, row=3))
+        items.append(
+            button("💰 Sales and profit", "go", SALES, row=3, style=discord.ButtonStyle.primary)
+        )
     return Screen(embed, items + nav_row(v, "flips", current=state))
 
 
@@ -871,10 +927,14 @@ async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
     async with v.ctx.sessions() as session:
         everything = await sales_since(session)
         rows = await recent_sales(session, limit=10)
-    embed = discord.Embed(title="Your sales", color=BLUE)
+        watched = await watch_rows(session, v.user_id, regions=shown_regions(v))
+        flips = await opportunities(session, limit=15)
+    sellable = [(r.variant.id, _name(r), r.product.name) for r in watched]
+    sellable += [(r.variant.id, _name(r), r.product.name) for r in flips]
+    embed = discord.Embed(title="Sales and profit", color=BLUE)
     if not everything:
         embed.description = (
-            "No sales yet. Open a product you sold and use **Record a sale…**: what it sold "
+            "No sales yet. Pick the product in **Record a sale for…** below: what it sold "
             "for, what eBay took and what you paid. FlipScout works out the profit."
         )
     else:
@@ -924,6 +984,14 @@ async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
                 row=0,
             )
         )
+    if sellable:
+        seen: set[int] = set()
+        options = []
+        for variant_id, label, name in sellable:
+            if variant_id not in seen and len(options) < _OPTIONS:
+                seen.add(variant_id)
+                options.append(option(label, str(variant_id), name))
+        items.append(menu("Record a sale for…", "salepick", state, options, row=1))
     return Screen(embed, items + nav_row(v, "flips", FLIPS))
 
 
@@ -1097,36 +1165,45 @@ async def product_screen(v: Viewer, state: str) -> Screen:
         ),
         next((r.listing.url for r in rows if r.listing.url), None),
     )
+    # Row 1: what you do most. Row 2: everything else, in one menu.
     if link:
         items.append(discord.ui.Button(label="Open at store ↗", url=link, row=1))
+    snatchable = [r for r in rows if _snatchable(r.listing)] if v.owner else []
+    if snatchable:
+        on = any(r.listing.snatch for r in snatchable)
+        if on and (note := await snatch_note(v)):
+            embed.description = f"{embed.description}\n{note}"
+        # The label says what pressing it does, so it can't be switched off by mistake.
+        items.append(
+            button(
+                "⚡ Stop snatching" if on else "⚡ Snatch",
+                "snatch",
+                state,
+                row=1,
+                style=discord.ButtonStyle.secondary if on else discord.ButtonStyle.success,
+            )
+        )
     if v.valuations:
         items.append(button("Profit", "go", f"pp|{variant_id}|{back}", row=1))
-    if v.admin:
-        items.append(button("Check now", "chk", state, row=1))
+    more: list[discord.SelectOption] = []
     if watches:
-        items.append(button("Target price…", "tgt", state, row=2))
-        if any(_muted(w, now) for w in watches.values()):
-            items.append(button("Unmute", "unmute", state, row=2))
-        else:
-            items.append(button(f"Mute {MUTE_HOURS}h", "mute", state, row=2))
-        items.append(button("Send a test alert", "test", state, row=2))
+        muted = any(_muted(w, now) for w in watches.values())
+        more += [
+            option("Target price…", "tgt", "Only ping at or below a price"),
+            option("Unmute", "unmute") if muted else option(f"Mute {MUTE_HOURS}h", "mute"),
+            option("Send a test alert", "test", "See exactly what you'd get"),
+        ]
+    if v.admin:
+        more.append(option("Check now", "chk", "Read the store page right away"))
     if v.owner:
-        items.append(button("Record a sale…", "sale", state, row=3))
-        snatchable = [r for r in rows if _snatchable(r.listing)]
-        if snatchable:
-            on = any(r.listing.snatch for r in snatchable)
-            if on and (note := await snatch_note(v)):
-                embed.description = f"{embed.description}\n{note}"
-            items.append(
-                button(
-                    "⚡ Snatch: on" if on else "⚡ Snatch",
-                    "snatch",
-                    state,
-                    row=3,
-                    style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-                )
-            )
+        more.append(option("Record a sale…", "sale", "Add it to your sales and profit"))
+    if more:
+        items.append(menu("More…", "pmore", state, more, row=2))
     return Screen(embed, items + nav_row(v, tab_of(back), back))
+
+
+# What the product screen's More… menu runs, by choice.
+_MORE = ("tgt", "mute", "unmute", "test", "chk", "sale")
 
 
 def _snatchable(listing: Listing) -> bool:
@@ -1159,6 +1236,52 @@ async def profit_screen(v: Viewer, state: str, *, refresh: bool = False) -> Scre
     return Screen(embed, items + nav_row(v, tab_of(back), f"p|{variant_id}|{back}"))
 
 
+async def settings_screen(v: Viewer, state: str = SETTINGS) -> Screen:
+    """⚙: everything that isn't day-to-day, one screen deep."""
+    embed = discord.Embed(title="⚙ Settings", color=GREY)
+    items: list[discord.ui.Item[Any]] = []
+    if v.admin:
+        g = v.guild
+        embed.add_field(name="Alerts channel", value=_channel(g.alert_channel_id))
+        embed.add_field(
+            name="Radar channel",
+            value=_channel(g.radar_channel_id) if g.radar_channel_id else "— (uses alerts)",
+        )
+        items += [
+            button("Alerts and channels", "go", "server", row=0),
+            button("Tools", "go", "tools", row=0),
+            button("Health", "go", "health", row=1),
+            button("Audit log", "go", "audit", row=1),
+        ]
+    if v.owner:
+        items.append(button("Servers and access", "go", "access", row=1))
+        version = v.ctx.settings.updates.version.strip()
+        embed.add_field(name="Version", value=f"`{version[:7]}`" if version else "unknown")
+        lane = getattr(v.ctx, "fastlane", None)
+        if lane is not None:
+            status = await lane.status()
+            every = FAST_SECONDS if status.fast else SLOW_SECONDS
+            embed.add_field(
+                name="Drop detector",
+                value=f"{status.items}/{SNATCH_LIMIT} products · every {every:g}s",
+            )
+        updater = getattr(v.bot, "updater", None)
+        new = updater.available if updater is not None else None
+        if (
+            updater is not None
+            and new is not None
+            and new.head != updater.version
+            and not updater.pending_request()
+        ):
+            label = f"Update to {new.head[:7]}"
+            success = discord.ButtonStyle.success
+            items.append(button(label, "upd", state, row=2, style=success))
+    items.append(button("About and privacy", "go", "about", row=2))
+    if not v.admin:
+        embed.description = "Server settings are for server admins."
+    return Screen(embed, items + nav_row(v, SETTINGS, current=SETTINGS))
+
+
 async def about_screen(v: Viewer, state: str = "about") -> Screen:
     embed = discord.Embed(
         title="About FlipScout",
@@ -1174,7 +1297,7 @@ async def about_screen(v: Viewer, state: str = "about") -> Screen:
         ),
     )
     items = [button("Delete my data", "go", "forget", row=0, style=discord.ButtonStyle.danger)]
-    return Screen(embed, items + nav_row(v, None))
+    return Screen(embed, items + nav_row(v, SETTINGS, SETTINGS))
 
 
 async def forget_screen(v: Viewer, state: str = "forget") -> Screen:
@@ -1263,11 +1386,8 @@ async def server_screen(v: Viewer, state: str = "server") -> Screen:
             min_values=0,
             max_values=len(KIND_STYLE),
         ),
-        button("◀ Home", "back", HOME, row=4),
-        button("Timing…", "stime", "server", row=4),
-        button("More settings and tools", "go", "tools", row=4),
     ]
-    return Screen(embed, items)
+    return Screen(embed, items + nav_row(v, SETTINGS, SETTINGS))
 
 
 async def tools_screen(v: Viewer, state: str = "tools") -> Screen:
@@ -1291,8 +1411,7 @@ async def tools_screen(v: Viewer, state: str = "tools") -> Screen:
         ),
         button("Send a test alert here", "stest", "tools", row=1),
         button("Delete old bot messages", "sclean", "tools", row=1),
-        button("Health", "go", "health", row=2),
-        button("Audit log", "go", "audit", row=2),
+        button("Alert timing…", "stime", "server", row=2),
     ]
     if v.owner:
         label = "Hide valuations here" if g.show_valuations else "Show valuations here"
@@ -1300,8 +1419,7 @@ async def tools_screen(v: Viewer, state: str = "tools") -> Screen:
         items.append(button("Servers and access", "go", "access", row=3))
         if v.ctx.market.collecting:
             items.append(button("Price the store against eBay…", "sscan", "tools", row=3))
-    items += [button("◀ Back", "back", "server", row=4), button("Home", "go", HOME, row=4)]
-    return Screen(embed, items)
+    return Screen(embed, items + nav_row(v, SETTINGS, SETTINGS))
 
 
 async def health_screen(v: Viewer, state: str = "health") -> Screen:
@@ -1341,11 +1459,7 @@ async def health_screen(v: Viewer, state: str = "health") -> Screen:
             inline=False,
         )
     embed.add_field(name="Jobs", value="\n".join(jobs)[:1024] or "—", inline=False)
-    items = [
-        button("◀ Back", "back", "tools", row=4),
-        button("Refresh", "go", "health", row=4),
-        button("Home", "go", HOME, row=4),
-    ]
+    items = [button("Refresh", "go", "health", row=3)]
     updater = getattr(v.bot, "updater", None)
     if v.owner and updater is not None:
         pending = updater.pending_request()
@@ -1357,7 +1471,7 @@ async def health_screen(v: Viewer, state: str = "health") -> Screen:
             embed.add_field(name="Update", value=f"{count} on GitHub", inline=False)
             label = f"Update to {new.head[:7]}"
             items.append(button(label, "upd", "health", row=3, style=discord.ButtonStyle.success))
-    return Screen(embed, items)
+    return Screen(embed, items + nav_row(v, SETTINGS, SETTINGS))
 
 
 async def audit_screen(v: Viewer, state: str = "audit") -> Screen:
@@ -1369,8 +1483,7 @@ async def audit_screen(v: Viewer, state: str = "audit") -> Screen:
     embed = discord.Embed(title="Audit log", description=text[:4000], color=GREY)
     if v.owner:
         embed.set_footer(text="Every server (you're the owner)")
-    items = [button("◀ Back", "back", "tools", row=4), button("Home", "go", HOME, row=4)]
-    return Screen(embed, items)
+    return Screen(embed, nav_row(v, SETTINGS, SETTINGS))
 
 
 STATUS_ICON = {GuildStatus.APPROVED: "✅", GuildStatus.PENDING: "⏳", GuildStatus.BLOCKED: "⛔"}
@@ -1439,8 +1552,7 @@ async def access_screen(v: Viewer, state: str = "access") -> Screen:
                 disabled=picked.status == GuildStatus.BLOCKED,
             ),
         ]
-    items += [button("◀ Back", "back", "tools", row=4), button("Home", "go", HOME, row=4)]
-    return Screen(embed, items, content)
+    return Screen(embed, items + nav_row(v, SETTINGS, SETTINGS), content)
 
 
 SCREENS: dict[str, Callable[[Viewer, str], Awaitable[Screen]]] = {
@@ -1455,6 +1567,7 @@ SCREENS: dict[str, Callable[[Viewer, str], Awaitable[Screen]]] = {
     "server": server_screen,
     "tools": tools_screen,
     "health": health_screen,
+    "settings": settings_screen,
     "sales": sales_screen,
     "audit": audit_screen,
     "access": access_screen,
@@ -1564,6 +1677,16 @@ async def dispatch(
         await viewer.say("⚠️ Something went wrong. The error was logged.")
 
 
+@handles("pmore")
+async def product_more(v: Viewer, state: str, values: list[Any]) -> None:
+    """The product's More… menu: run the chosen action as if its own button was pressed."""
+    choice = str(values[0]) if values else ""
+    if choice not in _MORE:
+        raise Denied("That option is from an older version. Open the product again.")
+    v.verb = choice
+    await HANDLERS[choice](v, state, [])
+
+
 @handles("go", "back")
 async def go(v: Viewer, state: str, values: list[Any]) -> None:
     await v.show(await render(v, str(values[0]) if values else state))
@@ -1618,6 +1741,13 @@ async def everything(v: Viewer, state: str, values: list[Any]) -> None:
             regions = None if choice == "all" else choice
             await set_subscription_regions(session, v.user_id, regions, v.guild_id)
     await v.show(await watches_screen(v))
+
+
+@handles("evtog")
+async def everything_toggle(v: Viewer, state: str, values: list[Any]) -> None:
+    async with v.ctx.sessions() as session:
+        subscribed = await subscription_for(session, v.user_id, v.guild_id) is not None
+    await everything(v, state, ["off" if subscribed else "all"])
 
 
 @handles("muteall", "unmuteall")
@@ -1828,6 +1958,11 @@ def _optional_money(text: str, what: str) -> int | None:
     if value is None or value < 0:
         raise Denied(f"{what}: enter an amount like 12.50, or leave it blank.")
     return value
+
+
+@handles("salepick")
+async def pick_sale(v: Viewer, state: str, values: list[Any]) -> None:
+    await record_sale(v, product_state(int(values[0]), SALES), [])
 
 
 @handles("sdel")
@@ -2075,7 +2210,7 @@ async def update_bot(v: Viewer, state: str, values: list[Any]) -> None:
         message = updater.request(new.head)
     except (UpdateError, OSError) as exc:
         raise Denied(str(exc)) from exc
-    await v.show(await health_screen(v), content=message)
+    await v.show(await render(v, state or "health"), content=message)
     await v.audit("bot.update", new.head[:7])
 
 

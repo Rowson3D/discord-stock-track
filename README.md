@@ -138,41 +138,38 @@ and menu in it changes that same message, so nothing piles up in the channel.
 
 | Command | What it opens |
 |---|---|
-| `/flipscout` | Your home screen: your watches that are in stock, the latest changes, and the way to everything else. |
+| `/flipscout` | **Today**: what to act on now, and the way to everything else. |
 | `/stock product` | A product, straight away. Accepts a SKU, a name (with autocomplete), or a store link. |
 
 ```
-Home ─┬─ Find a product ──────────────┐
-      ├─ About and privacy ─ Delete my data ─ Yes / Cancel
-      └─ Server settings (admins) ─ More settings and tools ─ Health · Audit log · Servers (owner)
-Watches ─ Open a watch ───────────────┤
-Flips ── Open a flip ─────────────────┤   (Flips only where valuations are shown)
-Radar ── Open a product ──────────────┴──▶ Product ─ Profit (◀ Back to the product)
+[ Today ] [ Watching ] [ Money ] [ Radar ] [ ⚙ ]        ← the bottom row, on every screen
+
+Today ──── 🔍 Find a product · open a watch that's in stock ─────┐
+Watching ─ open a watch · ping me for everything · mute all ────┤
+Money ──── best flips (filters) · 💰 Sales and profit ──────────┤──▶ Product ─▶ Profit
+Radar ──── important changes / everything / upcoming restocks ──┘
+⚙ ──────── Alerts and channels · Tools · Health · Audit log · Servers · About and privacy
 ```
 
-The full map of every screen and button is [docs/navigation.svg](docs/navigation.svg).
-
-- **The bottom row** is always the same: **◀ Back** (to the list you came from, with its
-  filters), then **Home**, **Watches**, **Flips**, **Radar**. The section you're in is
-  highlighted.
-- **A product** shows stock and history for every store. Pick stores in its first menu to watch
-  them (you're pinged when they restock, go Early Access, or drop in price); then **Target
-  price…**, **Mute 24h**, and **Send a test alert** appear. **Open at store**, **Profit** (where
-  valuations are shown), **Check now** (server admins), and **Record a sale…** (owner) are there
-  too.
-- **Watches** lists everything you watch (⚡ marks the snatch list), with the **ping me for every
-  important alert** switch and **Mute all**. A store page that can't be read says so instead of
-  showing an old status and price.
-- **Home** shows your watches in stock, restock dates the store announced for your watches, and
-  the latest important changes. **Radar** shows important changes (restocks, Early Access, new
-  listings, price changes) by default; **Everything** adds sold-outs and restock-date shuffles.
-- **Flips** and **Radar** filter with menus (buyable now, minimum profit, category; event kind,
-  including upcoming restock dates, and region) and open any item in the list.
-- **Server settings** (admins) change with menus and save at once: alerts and radar channels,
-  the role to ping, which alert types ping, and timing. **More settings and tools** has the
-  admin role, **Send a test alert here**, **Delete old bot messages**, Health, and the Audit
-  log; the owner also gets valuations on or off, servers and access, and **Price the store
-  against eBay…**.
+- **The bottom row** is always the same five sections; the one you're in is highlighted. Inside
+  a section (a product opened from Watching, Health under ⚙) that section's button is the way
+  back and says so, **◀ Watching**, returning to the list as you left it.
+- **Today** shows what's in stock among your watches, the ⚡ snatch list and how often it's being
+  checked, restock dates the store announced for your watches, this month's profit, and the
+  latest important changes.
+- **A product**: the first menu picks the stores to watch. Then **Open at store**, **⚡ Snatch**
+  (owner; it says **⚡ Stop snatching** when it's on) and **Profit**. **More…** has the rest:
+  target price, mute, a test alert, Check now (admins) and Record a sale (owner).
+- **Watching** groups your watches into the ⚡ snatch list, watching and muted, with a **Ping me
+  for everything** on/off button and **Mute all**. A store page that can't be read says so.
+- **Money** (where valuations are shown) has this month's profit, the best flips with filters,
+  and **💰 Sales and profit**: your ledger, **Record a sale for…** any product, and how
+  FlipScout's estimates compared with what your sales made.
+- **Radar** shows important changes by default; **Everything** adds sold-outs and restock-date
+  shuffles; **Upcoming restocks** lists announced dates.
+- **⚙** gathers the rest one click away: alerts and channels (admins), tools such as alert timing
+  and a test alert, Health with the version and drop detector, the audit log, servers and
+  access (owner), and About and privacy for everyone.
 - **Buttons don't expire** and keep working after restarts.
 
 Alert messages have **Open** (the store), **Watch** (toggle), and **Details** (opens the

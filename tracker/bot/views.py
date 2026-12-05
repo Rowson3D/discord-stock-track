@@ -139,17 +139,39 @@ def watches_embed(
     subscription: Watch | None = None,
     shown: list[str] | None = None,
 ) -> discord.Embed:
-    lines = [watch_line(r, now) for r in rows[:_WATCHES_SHOWN]]
+    def muted(row: WatchRow) -> bool:
+        until = row.watch.muted_until
+        return until is not None and _aware(until) > now
+
+    def snatched(row: WatchRow) -> bool:
+        return bool(getattr(row.listing, "snatch", False))
+
+    groups = (
+        ("⚡ Snatch list", [r for r in rows if snatched(r)]),
+        ("Watching", [r for r in rows if not snatched(r) and not muted(r)]),
+        ("🔕 Muted", [r for r in rows if not snatched(r) and muted(r)]),
+    )
+    lines: list[str] = []
+    listed = 0
+    for title, group in groups:
+        if not group or listed >= _WATCHES_SHOWN:
+            continue
+        if lines:
+            lines.append("")
+        lines.append(f"**{title}** ({len(group)})")
+        for row in group[: _WATCHES_SHOWN - listed]:
+            lines.append(watch_line(row, now))
+            listed += 1
     if len(rows) > _WATCHES_SHOWN:
         lines.append(f"…and {len(rows) - _WATCHES_SHOWN} more (all of them are in the panel)")
     if not rows:
         lines.append(
-            "Nothing yet. Use **Find a product** on Home (or `/stock`), then pick the stores "
-            "to watch."
+            "Nothing yet. Use **🔍 Find a product** on Today (or `/stock`), then pick the "
+            "stores to watch."
         )
     lines += ["", f"**Ping me for every important alert:** {everything_text(subscription, shown)}"]
     embed = discord.Embed(
-        title=f"Your watches ({len(rows)})", description="\n".join(lines)[:4000], color=0x5865F2
+        title=f"Watching ({len(rows)})", description="\n".join(lines)[:4000], color=0x5865F2
     )
     if rows:
         embed.set_footer(text="Open a watch to change its stores, target price, or mute it.")
