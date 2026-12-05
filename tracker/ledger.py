@@ -9,13 +9,29 @@ without the exact numbers, and you can correct them later from eBay's order page
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, tzinfo
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracker.db.models import MarketComp, Product, Sale, Variant
 from tracker.settings import MarketSettings
+
+
+def _zone(name: str) -> tzinfo:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(name)
+    except Exception:  # unknown name, or no time zone database (Windows without tzdata)
+        return UTC
+
+
+def this_month(now: datetime, zone: str) -> tuple[datetime, str]:
+    """(start of the month in UTC, its name), counted in the owner's time zone."""
+    local = now.astimezone(_zone(zone))
+    start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(UTC), f"{local:%B}"
 
 
 def estimate_fees(sale_cents: int, settings: MarketSettings) -> int:
@@ -125,5 +141,6 @@ __all__ = [
     "recent_sales",
     "remove_sale",
     "sales_since",
+    "this_month",
     "totals",
 ]

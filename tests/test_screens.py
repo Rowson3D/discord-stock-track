@@ -269,7 +269,9 @@ async def test_picking_stores_watches_and_unwatches(bot):
     more = next(
         i for i in controls(pressed.shown["view"]) if getattr(i, "placeholder", None) == "More…"
     )
-    assert {"Target price…", "Mute 24h", "Send a test alert"} <= {o.label for o in more.options}
+    assert {"Mute 24h", "Send a test alert"} <= {o.label for o in more.options}
+    # Opens a form, so it's a button: a menu can't be re-picked after the form is dismissed.
+    assert "Target price…" in [getattr(i, "label", None) for i in controls(pressed.shown["view"])]
 
     async with bot.ctx.sessions() as session, session.begin():
         watch = await session.scalar(select(Watch))

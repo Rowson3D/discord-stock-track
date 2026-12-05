@@ -4,8 +4,10 @@ Ingestion writes `events` rows inside the same transaction as the state change. 
 dispatcher later reads rows with `notified_at IS NULL`, hands them to every sink (log,
 Discord, SMS, …), then stamps them. Alerts therefore survive restarts and sink outages.
 
-Delivery is at-least-once: if one of several sinks fails, the batch stays pending and the
-sinks that succeeded will see it again on the next dispatch.
+Each sink is tried on its own and its deliveries are recorded (`event_deliveries`): if one
+fails, the event stays pending for that sink only, and the sinks that succeeded aren't asked
+again. Delivery per sink is at-least-once (a sink that fails partway through a batch may
+repeat part of it on the retry).
 """
 
 from __future__ import annotations

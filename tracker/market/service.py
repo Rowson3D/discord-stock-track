@@ -402,6 +402,8 @@ class MarketService:
         units = max(1, units)
         async with self._sessions() as session, session.begin():
             valuation = await session.get(Valuation, variant_id)
+            variant = await session.get(Variant, variant_id)
+            pack = variant.pack_size if variant is not None else 1
             if cost_cents is None:
                 listing = await retail_listing(session, variant_id)
                 if listing is None or listing.price_cents is None:
@@ -416,7 +418,8 @@ class MarketService:
                 shipping_cents=None,
                 currency="USD",
                 condition="new",
-                quantity=units,
+                # Comps are per single item: 2 three-packs are 6 items.
+                quantity=units * max(1, pack),
                 sold=True,
                 sold_at=now,
                 observed_at=now,

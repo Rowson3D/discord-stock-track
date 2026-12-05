@@ -39,6 +39,8 @@ def _split_commas(value: object) -> object:
 class AppSettings(BaseSettings):
     model_config = _config("TRACKER_")
 
+    # Your time zone, for "this month" in sales and profit (e.g. America/New_York).
+    timezone: str = "UTC"
     data_dir: Path = Field(
         default=PROJECT_ROOT / "data",
         validation_alias=AliasChoices("TRACKER_DATA_DIR", "STOCK_BOT_DATA_DIR"),

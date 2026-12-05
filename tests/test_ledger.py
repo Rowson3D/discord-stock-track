@@ -69,3 +69,33 @@ def test_estimate_bias_compares_expected_with_made() -> None:
     assert summary.actual_cents == 13000
     assert summary.estimate_bias is not None
     assert round(summary.estimate_bias, 2) == 0.38
+
+
+async def test_a_pack_sale_counts_every_item(catalog: Any) -> None:  # noqa: F811
+    """2 three-packs sold are 6 items: the comp must say so, or valuations triple."""
+    from tracker.db.models import Variant
+
+    service = _service(catalog, None)
+    variant = await _variant_id(catalog, "U7-Pro")
+    async with catalog() as session, session.begin():
+        (await session.get(Variant, variant)).pack_size = 3
+    sale, _ = await service.record_sale(variant, 126000, units=2, fees_cents=0, cost_cents=0)
+    async with catalog() as session:
+        comp = await session.get(MarketComp, sale.comp_id)
+        assert comp is not None
+        assert comp.quantity == 6  # $210 an item, so a 3-pack values at $630
+
+
+def test_this_month_follows_the_owners_clock() -> None:
+    from datetime import UTC, datetime
+
+    from tracker.ledger import this_month
+
+    # 8pm Eastern on Nov 30 is already Dec 1 in UTC, but it's still November for the owner.
+    evening = datetime(2026, 12, 1, 1, 0, tzinfo=UTC)
+    start, name = this_month(evening, "America/New_York")
+    if start.month == 11:  # a time zone database is available
+        assert name == "November"
+        assert start == datetime(2026, 11, 1, 4, 0, tzinfo=UTC)
+    start, name = this_month(evening, "UTC")
+    assert (start, name) == (datetime(2026, 12, 1, tzinfo=UTC), "December")

@@ -52,7 +52,15 @@ from tracker.domain import EventKind, SourceKey, StockStatus, format_cents, regi
 from tracker.guilds import ADMIN_FIELDS, GuildConfig, GuildStatus, config_for, list_guilds
 from tracker.guilds import update_config as save_config
 from tracker.history import ebay_trend, stock_history
-from tracker.ledger import Totals, estimate_cost, recent_sales, remove_sale, sales_since, totals
+from tracker.ledger import (
+    Totals,
+    estimate_cost,
+    recent_sales,
+    remove_sale,
+    sales_since,
+    this_month,
+    totals,
+)
 from tracker.market.service import retail_listing
 from tracker.outbox import RadarEvent, load_events
 from tracker.permissions import Role, resolve_role
@@ -664,6 +672,7 @@ def open_menu(
 
 async def home_screen(v: Viewer, state: str = HOME) -> Screen:
     now = datetime.now(UTC)
+    month_start, month_name = this_month(now, v.ctx.settings.app.timezone)
     async with v.ctx.sessions() as session:
         rows = await watch_rows(session, v.user_id, regions=shown_regions(v))
         loaded = await load_events(
@@ -681,10 +690,23 @@ async def home_screen(v: Viewer, state: str = HOME) -> Screen:
             regions=shown_regions(v),
             variant_ids={r.variant.id for r in rows},
         )
-        month = (
-            totals(await sales_since(session, now.replace(day=1, hour=0, minute=0, second=0)))
+        month = totals(await sales_since(session, month_start)) if v.owner else None
+        # The drop detector's own list (watched or not), so this matches what it checks.
+        snatched = (
+            list(
+                dict.fromkeys(
+                    item_name(sku, name)
+                    for sku, name in await session.execute(
+                        select(Variant.sku, Product.name)
+                        .join(Listing, Listing.variant_id == Variant.id)
+                        .join(Product, Variant.product_id == Product.id)
+                        .where(Listing.snatch.is_(True))
+                        .order_by(Variant.sku)
+                    )
+                )
+            )
             if v.owner
-            else None
+            else []
         )
     blind = [r for r in rows if unreadable(r.listing)]
     buyable = [r for r in rows if StockStatus(r.listing.status).is_available and r not in blind]
@@ -702,7 +724,6 @@ async def home_screen(v: Viewer, state: str = HOME) -> Screen:
     if blind:
         lines.append(f"⚠️ {len(blind)} store page(s) can't be read (see Watching)")
     if v.owner:
-        snatched = list(dict.fromkeys(_name(r) for r in rows if r.listing.snatch))
         lines += ["", f"**⚡ Snatch list** ({len(snatched)}/{SNATCH_LIMIT})"]
         if snatched:
             note = await snatch_note(v)
@@ -713,7 +734,7 @@ async def home_screen(v: Viewer, state: str = HOME) -> Screen:
         lines += ["", "**Next restocks** (announced by the store)"]
         lines += [f"`{r.listing.restock_eta:%b %d}` **{_name(r)}**" for r in upcoming[:5]]
     if month is not None:
-        lines += ["", f"**{now:%B}**"]
+        lines += ["", f"**{month_name}**"]
         lines.append(
             f"{format_cents(month.profit_cents)} profit from {month.sales} sale"
             f"{'s' if month.sales != 1 else ''}"
@@ -833,11 +854,8 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
             if c
         ]
         now = datetime.now(UTC)
-        month = (
-            totals(await sales_since(session, now.replace(day=1, hour=0, minute=0, second=0)))
-            if v.owner
-            else None
-        )
+        month_start, month_name = this_month(now, v.ctx.settings.app.timezone)
+        month = totals(await sales_since(session, month_start)) if v.owner else None
     settings = v.ctx.settings.market
     if rows:
         description = paginate([opportunity_line(i, r) for i, r in enumerate(rows, start=1)])
@@ -854,7 +872,7 @@ async def flips_screen(v: Viewer, state: str = FLIPS) -> Screen:
             if month.sales
             else "no sales recorded yet"
         )
-        description = f"**{now:%B}:** {made}\n\n**Best flips**\n{description}"
+        description = f"**{month_name}:** {made}\n\n**Best flips**\n{description}"
     embed = discord.Embed(title="Money", description=description[:4000], color=GOLD)
     costs = [
         f"{settings.fee_rate:.1%} + {format_cents(settings.fixed_fee_cents)} fees",
@@ -923,7 +941,7 @@ def _money_lines(t: Totals) -> str:
 async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
     v.need(Role.OWNER)
     now = datetime.now(UTC)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_start, month_name = this_month(now, v.ctx.settings.app.timezone)
     async with v.ctx.sessions() as session:
         everything = await sales_since(session)
         rows = await recent_sales(session, limit=10)
@@ -940,7 +958,7 @@ async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
     else:
         month = totals([s for s in everything if _aware(s.sold_at) >= month_start])
         total = totals(everything)
-        embed.add_field(name=f"{now:%B}", value=_money_lines(month))
+        embed.add_field(name=month_name, value=_money_lines(month))
         embed.add_field(name="All time", value=_money_lines(total))
         if (bias := total.estimate_bias) is not None:
             word = "high" if bias > 0 else "low"
@@ -962,7 +980,9 @@ async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
                 f"sold {format_cents(s.sale_cents)} · fees {format_cents(s.fees_cents)} · "
                 f"cost {format_cents(s.cost_cents)}{label} → **{format_cents(s.profit_cents)}**"
             )
-        embed.add_field(name="Recent", value="\n".join(lines)[:1024], inline=False)
+        while len("\n".join(lines)) > 1024:  # Discord's field limit: drop whole lines
+            lines.pop()
+        embed.add_field(name="Recent", value="\n".join(lines), inline=False)
         embed.set_footer(text="Profit = sold − eBay fees − what you paid − shipping label")
     items: list[discord.ui.Item[Any]] = []
     if rows:
@@ -991,7 +1011,21 @@ async def sales_screen(v: Viewer, state: str = SALES) -> Screen:
             if variant_id not in seen and len(options) < _OPTIONS:
                 seen.add(variant_id)
                 options.append(option(label, str(variant_id), name))
-        items.append(menu("Record a sale for…", "salepick", state, options, row=1))
+        picked = parts(state, 2)[1]
+        for o in options:
+            o.default = o.value == picked
+        items.append(menu("Record a sale for…", "salepick", SALES, options, row=1))
+        chosen = next((o for o in options if o.value == picked), None)
+        if chosen is not None:
+            items.append(
+                button(
+                    f"Record a sale: {chosen.label[:60]}…",
+                    "sale",
+                    product_state(int(picked), SALES),
+                    row=2,
+                    style=discord.ButtonStyle.success,
+                )
+            )
     return Screen(embed, items + nav_row(v, "flips", FLIPS))
 
 
@@ -1185,25 +1219,27 @@ async def product_screen(v: Viewer, state: str) -> Screen:
         )
     if v.valuations:
         items.append(button("Profit", "go", f"pp|{variant_id}|{back}", row=1))
+    # Actions that open a form are buttons: a menu can't be picked again after the form is
+    # dismissed, because Discord sends nothing for re-picking the option already shown.
     more: list[discord.SelectOption] = []
     if watches:
         muted = any(_muted(w, now) for w in watches.values())
         more += [
-            option("Target price…", "tgt", "Only ping at or below a price"),
             option("Unmute", "unmute") if muted else option(f"Mute {MUTE_HOURS}h", "mute"),
             option("Send a test alert", "test", "See exactly what you'd get"),
         ]
+        items.append(button("Target price…", "tgt", state, row=3))
     if v.admin:
         more.append(option("Check now", "chk", "Read the store page right away"))
     if v.owner:
-        more.append(option("Record a sale…", "sale", "Add it to your sales and profit"))
+        items.append(button("Record a sale…", "sale", state, row=3))
     if more:
         items.append(menu("More…", "pmore", state, more, row=2))
     return Screen(embed, items + nav_row(v, tab_of(back), back))
 
 
 # What the product screen's More… menu runs, by choice.
-_MORE = ("tgt", "mute", "unmute", "test", "chk", "sale")
+_MORE = ("mute", "unmute", "test", "chk")
 
 
 def _snatchable(listing: Listing) -> bool:
@@ -1951,9 +1987,15 @@ async def record_sale(v: Viewer, state: str, values: list[Any]) -> None:
     )
 
 
+_ZERO = re.compile(r"\$?\s*0+(?:\.0+)?")
+
+
 def _optional_money(text: str, what: str) -> int | None:
-    if not text.strip():
+    text = text.strip()
+    if not text:
         return None
+    if _ZERO.fullmatch(text):
+        return 0  # a real answer, e.g. the buyer paid for the label
     value = parse_money(text)
     if value is None or value < 0:
         raise Denied(f"{what}: enter an amount like 12.50, or leave it blank.")
@@ -1962,7 +2004,7 @@ def _optional_money(text: str, what: str) -> int | None:
 
 @handles("salepick")
 async def pick_sale(v: Viewer, state: str, values: list[Any]) -> None:
-    await record_sale(v, product_state(int(values[0]), SALES), [])
+    await v.show(await sales_screen(v, f"{SALES}|{int(values[0])}"))
 
 
 @handles("sdel")

@@ -140,3 +140,40 @@ async def test_the_sales_screen_shows_profit(bot) -> None:  # noqa: F811
     text = " ".join(str(f.value) for f in shown.embed.fields)
     assert "$311.49" in text  # 1125.00 - 166.79 - 646.72
     assert "Remove a sale recorded by mistake…" in shown.labels()
+
+
+def test_zero_is_an_answer_in_the_sale_form() -> None:
+    from tracker.bot.screens import _optional_money
+
+    assert _optional_money("0", "Label") == 0
+    assert _optional_money("$0.00", "Label") == 0
+    assert _optional_money("", "Label") is None
+    assert _optional_money("12.50", "Label") == 1250
+
+
+async def test_today_lists_every_snatched_product(bot) -> None:  # noqa: F811
+    from sqlalchemy import select
+
+    from tracker.db.models import Listing
+
+    async with bot.ctx.sessions() as session, session.begin():
+        listing = await session.scalar(select(Listing).where(Listing.region == "us"))
+        listing.snatch = True  # on the list, but not watched by anyone
+    today = await screens.home_screen(await viewer(bot, OWNER, Role.OWNER))
+    assert "**⚡ Snatch list** (1/" in (today.embed.description or "")
+
+
+async def test_picking_a_product_to_sell_offers_a_button(bot) -> None:  # noqa: F811
+    v = await viewer(bot, OWNER, Role.OWNER)
+    vid = await variant_id(bot)
+    from sqlalchemy import select
+
+    from tracker.db.models import Listing, Watch
+
+    async with bot.ctx.sessions() as session, session.begin():
+        listing_id = await session.scalar(
+            select(Listing.id).where(Listing.variant_id == vid, Listing.region == "us")
+        )
+        session.add(Watch(discord_user_id=OWNER, listing_id=listing_id))
+    shown = await screens.sales_screen(v, f"sales|{vid}")
+    assert any(lbl.startswith("Record a sale: ") for lbl in shown.labels())
