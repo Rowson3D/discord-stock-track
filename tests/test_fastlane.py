@@ -160,3 +160,47 @@ async def test_nothing_on_the_list_means_no_requests(sessions: Any) -> None:
     )
     assert await lane.tick() == 0
     assert store.requests == []
+
+
+class MovedStore(Store):
+    """The store after it moved product pages under /category/…/collections/…/products/."""
+
+    NEW = "/us/en/category/wifi/collections/u7/products/u7-pro"
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/_next/data/{self.build}/us/en/products/u7-pro.json":
+            self.requests.append(request)
+            redirect = {"__N_REDIRECT": self.NEW, "__N_REDIRECT_STATUS": 307}
+            return httpx.Response(200, text=json.dumps({"pageProps": redirect, "__N_SSP": True}))
+        if path == f"/_next/data/{self.build}{self.NEW}.json":
+            self.requests.append(request)
+            if request.headers.get("if-none-match") == self.etag:
+                return httpx.Response(304)
+            body = json.dumps({"pageProps": self.page_props, "__N_SSP": True})
+            return httpx.Response(200, text=body, headers={"etag": self.etag})
+        return super().handler(request)
+
+
+async def test_follows_the_store_moving_a_product_page(
+    sessions: Any, fixture_text: Callable[[str], str]
+) -> None:
+    data = extract_next_data(fixture_text("unifi/product_u7-pro.html"))
+    await seed(sessions, data)
+    store = MovedStore(sold_out(data["props"]["pageProps"]))
+    clock = [0.0]
+    lane = FastLane(
+        sessions,
+        UnifiSettings(_env_file=None),  # type: ignore[call-arg]
+        Dispatcher(),  # type: ignore[arg-type]
+        transport=httpx.MockTransport(store.handler),
+        clock=lambda: TUESDAY_MORNING,
+        monotonic=lambda: clock[0],
+    )
+    assert await lane.tick() > 0  # followed the move and read the product
+    assert lane.failures == 0
+    clock[0] += 6
+    await lane.tick()
+    last = store.requests[-1]
+    assert last.url.path.endswith(f"{MovedStore.NEW}.json")  # straight to the new address
+    assert last.headers["if-none-match"] == '"v1"'

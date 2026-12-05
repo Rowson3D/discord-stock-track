@@ -107,6 +107,8 @@ class FastLane:
         )
         self._build: str | None = None
         self._etags: dict[str, str] = {}
+        # Where each product's page data lives now, when the store has moved it.
+        self._paths: dict[str, str] = {}
         self._last_check: dict[str, float] = {}
         self._last_warning: dict[str, float] = {}
         self._wave_checked = -1e9
@@ -253,20 +255,34 @@ class FastLane:
         """
         if self._build is None:
             await self._refresh_build(slug)
-        path = f"{REGION}/{self._settings.language}/products/{slug}.json"
-        url = f"{self.origin}/_next/data/{self._build}/{path}"
+        path = self._paths.get(slug, f"/{REGION}/{self._settings.language}/products/{slug}")
         headers = {"If-None-Match": etag} if (etag := self._etags.get(slug)) else {}
-        response = await self._client.get(url, headers=headers)
-        self.checks += 1
-        if response.status_code == 304:
-            return None
-        if response.status_code == 404:
-            # The store shipped a new version of its site: new build id, same products.
-            self._build = None
-            self._etags.clear()
-            return None
-        response.raise_for_status()
-        data: dict[str, Any] = response.json()
+        data: dict[str, Any] = {}
+        for _ in range(3):  # the product's own address, then at most two moves
+            response = await self._client.get(
+                f"{self.origin}/_next/data/{self._build}{path}.json", headers=headers
+            )
+            self.checks += 1
+            if response.status_code == 304:
+                return None
+            if response.status_code == 404:
+                # The store shipped a new version of its site: new build id, maybe new addresses.
+                self._build = None
+                self._etags.clear()
+                self._paths.clear()
+                return None
+            response.raise_for_status()
+            data = response.json()
+            moved = (data.get("pageProps") or {}).get("__N_REDIRECT")
+            if not isinstance(moved, str) or not moved.startswith("/"):
+                break
+            # The store moved the page (e.g. under /category/…/collections/…/products/<slug>).
+            # Page data answers with the new address instead of following it; remember it.
+            path = moved.split("?", 1)[0].rstrip("/")
+            self._paths[slug] = path
+            headers = {}
+        else:
+            raise UnifiParseError(f"{slug} keeps redirecting")
         page = {
             "props": {"pageProps": data.get("pageProps") or {}},
             "query": {"store": REGION, "language": self._settings.language},
