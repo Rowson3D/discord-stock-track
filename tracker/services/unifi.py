@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -151,8 +151,9 @@ class UnifiService:
                 )
             )
             active_before = active_before or 0
+            snapshots, confirm = await self._hold_stock_changes(session, region, result.snapshots)
             ingestor = Ingestor(session)
-            report = await ingestor.ingest(result.snapshots, observed_at=started)
+            report = await ingestor.ingest(snapshots, observed_at=started)
 
             new_events = [e for e in report.events if e.kind == EventKind.NEW_LISTING]
             flood_limit = max(NEW_LISTING_FLOOD_MIN, int(NEW_LISTING_FLOOD_SHARE * active_before))
@@ -202,7 +203,8 @@ class UnifiService:
             ]
 
         # New listings get a product-page poll: it's the only way to learn Early Access.
-        for slug in new_slugs:
+        # Stock changes the catalog reported are confirmed the same way before they alert.
+        for slug in [*new_slugs, *confirm]:
             self.queue_product(region, slug)
 
         stats = CrawlStats(
@@ -215,16 +217,58 @@ class UnifiService:
             complete=result.complete,
         )
         logger.info(
-            "[%s] crawl: %d listings, %d new, %d changed, %d events, %d delisted",
+            "[%s] crawl: %d listings, %d new, %d changed, %d events, %d delisted%s",
             region,
             stats.listings,
             stats.created,
             stats.changed,
             stats.events,
             stats.delisted,
+            f", {len(confirm)} stock change(s) to confirm" if confirm else "",
         )
         await self._dispatcher.dispatch()
         return stats
+
+    @staticmethod
+    async def _hold_stock_changes(
+        session: AsyncSession, region: str, snapshots: list[ListingSnapshot]
+    ) -> tuple[list[ListingSnapshot], list[str]]:
+        """Keep the known stock status where the catalog says it changed; return those slugs.
+
+        The store's category pages and product pages can disagree for hours (a category
+        showing "sold out" from a stale cache while the product page sells it), and taking
+        both at their word flips the listing back and forth with an alert each time. A product
+        page is the more specific source, so the catalog's stock changes are confirmed there
+        (the hot poll takes the queue within seconds) and only then recorded.
+        """
+        stored = dict(
+            (
+                await session.execute(
+                    select(Listing.external_id, Listing.status).where(
+                        Listing.source == SOURCE,
+                        Listing.region == region,
+                        Listing.delisted_at.is_(None),
+                    )
+                )
+            ).all()
+        )
+        held: list[ListingSnapshot] = []
+        confirm: list[str] = []
+        for snapshot in snapshots:
+            before = stored.get(snapshot.external_id)
+            slug = slug_from_url(snapshot.url)
+            if (
+                before is not None
+                and slug
+                and snapshot.status.is_known
+                and StockStatus(before).is_known
+                and snapshot.status.value != before
+            ):
+                held.append(replace(snapshot, status=StockStatus(before)))
+                confirm.append(slug)
+            else:
+                held.append(snapshot)
+        return held, list(dict.fromkeys(confirm))
 
     # ── home page feeds ───────────────────────────────────────────────────
 

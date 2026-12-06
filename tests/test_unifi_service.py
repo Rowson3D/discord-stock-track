@@ -175,10 +175,14 @@ async def test_hot_listing_selection(service, store, clock, sessions):
         listings["PRIORITY-US"].priority = "high"
         session.add(Watch(discord_user_id="1", listing_id=listings["WATCHED-US"].id))
 
-    # "flipped" sells out: recently changed listings stay hot for a while.
+    # "flipped" sells out: the catalog's word is confirmed on its product page first, then
+    # recently changed listings stay hot for a while.
     clock.advance(minutes=1)
     store.catalog[-1] = product("flipped", status=StockStatus.OUT_OF_STOCK)
+    store.products["flipped"] = [store.catalog[-1]]
     await service.crawl("us")
+    assert service.pending_count() == 1
+    await service.poll_hot()
 
     # Nothing is due right after a crawl touched every listing.
     assert await service.due_hot_products(20) == []
@@ -250,3 +254,24 @@ async def test_hot_polls_skip_regions_no_longer_tracked(sessions, store, clock):
         sessions, store, settings, CountingDispatcher(), regions=["us"], clock=clock
     )
     assert {region for region, _ in await us_only.due_hot_products(20)} == {"us"}
+
+
+async def test_catalog_and_product_page_disagreeing_doesnt_flip_flop(service, store, sessions):
+    """USW-Lite-16-PoE, overnight: the category page said sold out, the product page said in
+    stock, and each check flipped it back with an alert (28 times in 11 hours)."""
+    store.catalog = [product("lite")]
+    await service.crawl("us")
+    store.catalog = [product("lite", status=StockStatus.OUT_OF_STOCK)]  # stale category page
+    store.products["lite"] = [product("lite")]  # the product page still sells it
+    for _ in range(3):
+        await service.crawl("us")
+        await service.poll_hot()
+    kinds = [kind for kind, _ in await _events(sessions)]
+    assert EventKind.SOLD_OUT.value not in kinds
+    assert EventKind.BACK_IN_STOCK.value not in kinds
+
+    store.products["lite"] = [product("lite", status=StockStatus.OUT_OF_STOCK)]  # really gone
+    await service.crawl("us")
+    await service.poll_hot()
+    kinds = [kind for kind, _ in await _events(sessions)]
+    assert kinds.count(EventKind.SOLD_OUT.value) == 1
